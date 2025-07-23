@@ -102,7 +102,7 @@
 (define-public (invest-in-livestock (token-id uint) (percentage uint))
   (let (
     (owner (unwrap! (nft-get-owner? livestock token-id) err-token-not-found))
-    (investment-amount (/ (* (unwrap-panic (stx-get-balance tx-sender)) percentage) u100))
+    (investment-amount (/ (* (stx-get-balance tx-sender) percentage) u100))
     (existing-investment (map-get? co-investments {token-id: token-id, investor: tx-sender}))
   )
     (asserts! (and (> percentage u0) (<= percentage u50)) err-invalid-percentage)
