@@ -9,6 +9,10 @@
 (define-constant err-invalid-percentage (err u105))
 (define-constant err-already-co-investor (err u106))
 
+(define-constant err-invalid-parents (err u107))
+(define-constant err-self-breeding (err u108))
+(define-constant err-offspring-exists (err u109))
+
 (define-data-var token-id-nonce uint u1)
 
 (define-map livestock-metadata
@@ -174,4 +178,97 @@
 
 (define-read-only (get-token-uri (token-id uint))
   (ok none)
+)
+
+
+(define-map breeding-history
+  uint
+  {
+    sire-id: (optional uint),
+    dam-id: (optional uint),
+    breeding-date: uint,
+    recorded-by: principal
+  }
+)
+
+(define-map offspring-registry
+  {sire-id: uint, dam-id: uint}
+  (list 50 uint)
+)
+
+(define-public (record-breeding 
+  (offspring-id uint)
+  (sire-id (optional uint))
+  (dam-id (optional uint))
+  (breeding-date uint))
+  (let (
+    (offspring-owner (unwrap! (nft-get-owner? livestock offspring-id) err-token-not-found))
+    (existing-record (map-get? breeding-history offspring-id))
+  )
+    (asserts! (is-eq tx-sender offspring-owner) err-not-token-owner)
+    (asserts! (is-none existing-record) err-offspring-exists)
+    
+    (match sire-id
+      some-sire 
+        (begin
+          (unwrap! (nft-get-owner? livestock some-sire) err-invalid-parents)
+          (asserts! (not (is-eq some-sire offspring-id)) err-self-breeding)
+        )
+      true
+    )
+    
+    (match dam-id
+      some-dam 
+        (begin
+          (unwrap! (nft-get-owner? livestock some-dam) err-invalid-parents)
+          (asserts! (not (is-eq some-dam offspring-id)) err-self-breeding)
+        )
+      true
+    )
+    
+    (map-set breeding-history offspring-id {
+      sire-id: sire-id,
+      dam-id: dam-id,
+      breeding-date: breeding-date,
+      recorded-by: tx-sender
+    })
+    
+    (if (and (is-some sire-id) (is-some dam-id))
+      (let (
+        (sire (unwrap-panic sire-id))
+        (dam (unwrap-panic dam-id))
+        (current-offspring (default-to (list) 
+          (map-get? offspring-registry {sire-id: sire, dam-id: dam})))
+      )
+        (map-set offspring-registry {sire-id: sire, dam-id: dam}
+          (unwrap! (as-max-len? (append current-offspring offspring-id) u50) 
+                   (err u110)))
+      )
+      true
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-breeding-history (token-id uint))
+  (map-get? breeding-history token-id)
+)
+
+(define-read-only (get-offspring (sire-id uint) (dam-id uint))
+  (map-get? offspring-registry {sire-id: sire-id, dam-id: dam-id})
+)
+
+(define-read-only (get-siblings (token-id uint))
+  (match (map-get? breeding-history token-id)
+    some-record
+      (match (get sire-id some-record)
+        some-sire
+          (match (get dam-id some-record)
+            some-dam (map-get? offspring-registry {sire-id: some-sire, dam-id: some-dam})
+            none
+          )
+        none
+      )
+    none
+  )
 )
