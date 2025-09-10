@@ -13,6 +13,9 @@
 (define-constant err-self-breeding (err u108))
 (define-constant err-offspring-exists (err u109))
 
+(define-constant err-invalid-metric-value (err u111))
+(define-constant err-performance-not-found (err u112))
+
 (define-data-var token-id-nonce uint u1)
 
 (define-map livestock-metadata
@@ -270,5 +273,104 @@
         none
       )
     none
+  )
+)
+
+
+(define-map performance-records
+  {token-id: uint, record-id: uint}
+  {
+    metric-type: (string-ascii 20),
+    value: uint,
+    unit: (string-ascii 10),
+    recorded-date: uint,
+    notes: (string-ascii 100)
+  }
+)
+
+(define-map performance-counters
+  uint
+  uint
+)
+
+(define-map performance-analytics
+  {token-id: uint, metric-type: (string-ascii 20)}
+  {
+    total-records: uint,
+    sum-values: uint,
+    min-value: uint,
+    max-value: uint,
+    last-updated: uint
+  }
+)
+
+(define-public (log-performance 
+  (token-id uint)
+  (metric-type (string-ascii 20))
+  (value uint)
+  (unit (string-ascii 10))
+  (notes (string-ascii 100)))
+  (let (
+    (owner (unwrap! (nft-get-owner? livestock token-id) err-token-not-found))
+    (record-id (default-to u0 (map-get? performance-counters token-id)))
+    (current-analytics (map-get? performance-analytics {token-id: token-id, metric-type: metric-type}))
+  )
+    (asserts! (is-eq tx-sender owner) err-not-token-owner)
+    (asserts! (> value u0) err-invalid-metric-value)
+    
+    (map-set performance-records {token-id: token-id, record-id: record-id} {
+      metric-type: metric-type,
+      value: value,
+      unit: unit,
+      recorded-date: stacks-block-height,
+      notes: notes
+    })
+    
+    (map-set performance-counters token-id (+ record-id u1))
+    
+    (match current-analytics
+      some-analytics
+        (map-set performance-analytics {token-id: token-id, metric-type: metric-type} {
+          total-records: (+ (get total-records some-analytics) u1),
+          sum-values: (+ (get sum-values some-analytics) value),
+          min-value: (if (< value (get min-value some-analytics)) value (get min-value some-analytics)),
+          max-value: (if (> value (get max-value some-analytics)) value (get max-value some-analytics)),
+          last-updated: stacks-block-height
+        })
+      (map-set performance-analytics {token-id: token-id, metric-type: metric-type} {
+        total-records: u1,
+        sum-values: value,
+        min-value: value,
+        max-value: value,
+        last-updated: stacks-block-height
+      })
+    )
+    (ok record-id)
+  )
+)
+
+(define-read-only (get-performance-record (token-id uint) (record-id uint))
+  (map-get? performance-records {token-id: token-id, record-id: record-id})
+)
+
+(define-read-only (get-performance-analytics (token-id uint) (metric-type (string-ascii 20)))
+  (map-get? performance-analytics {token-id: token-id, metric-type: metric-type})
+)
+
+(define-read-only (calculate-performance-average (token-id uint) (metric-type (string-ascii 20)))
+  (match (map-get? performance-analytics {token-id: token-id, metric-type: metric-type})
+    some-analytics 
+      (if (> (get total-records some-analytics) u0)
+        (ok (/ (get sum-values some-analytics) (get total-records some-analytics)))
+        (err err-performance-not-found))
+    (err err-performance-not-found)
+  )
+)
+
+(define-read-only (get-performance-range (token-id uint) (metric-type (string-ascii 20)))
+  (match (map-get? performance-analytics {token-id: token-id, metric-type: metric-type})
+    some-analytics 
+      (ok {min: (get min-value some-analytics), max: (get max-value some-analytics)})
+    (err err-performance-not-found)
   )
 )
