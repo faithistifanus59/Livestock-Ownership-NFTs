@@ -16,6 +16,15 @@
 (define-constant err-invalid-metric-value (err u111))
 (define-constant err-performance-not-found (err u112))
 
+(define-constant err-invalid-premium (err u113))
+(define-constant err-no-active-policy (err u114))
+(define-constant err-claim-threshold-not-met (err u115))
+(define-constant err-insufficient-pool (err u116))
+
+
+(define-data-var insurance-pool uint u0)
+(define-data-var platform-fee-percentage uint u5)
+
 (define-data-var token-id-nonce uint u1)
 
 (define-map livestock-metadata
@@ -373,4 +382,92 @@
       (ok {min: (get min-value some-analytics), max: (get max-value some-analytics)})
     (err err-performance-not-found)
   )
+)
+
+(define-map insurance-policies
+  {token-id: uint, policy-holder: principal}
+  {
+    coverage-amount: uint,
+    premium-paid: uint,
+    start-block: uint,
+    expiry-block: uint,
+    is-active: bool
+  }
+)
+
+(define-map insurance-claims
+  {token-id: uint, claim-id: uint}
+  {
+    claimer: principal,
+    amount: uint,
+    health-score-at-claim: uint,
+    claim-block: uint,
+    approved: bool
+  }
+)
+
+(define-map claim-counters uint uint)
+
+(define-public (purchase-insurance (token-id uint) (coverage-amount uint) (duration-blocks uint))
+  (let (
+    (owner (unwrap! (nft-get-owner? livestock token-id) err-token-not-found))
+    (premium (/ (* coverage-amount u10) u100))
+    (platform-fee (/ (* premium (var-get platform-fee-percentage)) u100))
+    (pool-contribution (- premium platform-fee))
+  )
+    (asserts! (is-eq tx-sender owner) err-not-token-owner)
+    (asserts! (> coverage-amount u0) err-invalid-premium)
+    (try! (stx-transfer? premium tx-sender (as-contract tx-sender)))
+    (var-set insurance-pool (+ (var-get insurance-pool) pool-contribution))
+    (map-set insurance-policies {token-id: token-id, policy-holder: tx-sender} {
+      coverage-amount: coverage-amount,
+      premium-paid: premium,
+      start-block: stacks-block-height,
+      expiry-block: (+ stacks-block-height duration-blocks),
+      is-active: true
+    })
+    (ok true)
+  )
+)
+
+(define-public (file-insurance-claim (token-id uint))
+  (let (
+    (metadata (unwrap! (map-get? livestock-metadata token-id) err-token-not-found))
+    (policy (unwrap! (map-get? insurance-policies {token-id: token-id, policy-holder: tx-sender}) 
+                     err-no-active-policy))
+    (health-score (get health-score metadata))
+    (coverage (get coverage-amount policy))
+    (claim-id (default-to u0 (map-get? claim-counters token-id)))
+    (payout (if (<= health-score u30) coverage (/ (* coverage health-score) u100)))
+  )
+    (asserts! (get is-active policy) err-no-active-policy)
+    (asserts! (< stacks-block-height (get expiry-block policy)) err-no-active-policy)
+    (asserts! (<= health-score u50) err-claim-threshold-not-met)
+    (asserts! (>= (var-get insurance-pool) payout) err-insufficient-pool)
+    (try! (as-contract (stx-transfer? payout tx-sender tx-sender)))
+    (var-set insurance-pool (- (var-get insurance-pool) payout))
+    (map-set insurance-claims {token-id: token-id, claim-id: claim-id} {
+      claimer: tx-sender,
+      amount: payout,
+      health-score-at-claim: health-score,
+      claim-block: stacks-block-height,
+      approved: true
+    })
+    (map-set claim-counters token-id (+ claim-id u1))
+    (map-set insurance-policies {token-id: token-id, policy-holder: tx-sender}
+      (merge policy {is-active: false}))
+    (ok payout)
+  )
+)
+
+(define-read-only (get-insurance-policy (token-id uint) (policy-holder principal))
+  (map-get? insurance-policies {token-id: token-id, policy-holder: policy-holder})
+)
+
+(define-read-only (get-insurance-claim (token-id uint) (claim-id uint))
+  (map-get? insurance-claims {token-id: token-id, claim-id: claim-id})
+)
+
+(define-read-only (get-pool-balance)
+  (ok (var-get insurance-pool))
 )
