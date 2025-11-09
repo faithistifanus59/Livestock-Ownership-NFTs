@@ -471,3 +471,94 @@
 (define-read-only (get-pool-balance)
   (ok (var-get insurance-pool))
 )
+
+(define-constant err-badge-already-earned (err u117))
+(define-constant err-criteria-not-met (err u118))
+
+(define-map livestock-badges
+  {token-id: uint, badge-type: (string-ascii 30)}
+  {
+    earned-at: uint,
+    criteria-value: uint,
+    awarded-by: principal
+  }
+)
+
+(define-map badge-counts
+  uint
+  {
+    total-badges: uint,
+    excellence-badges: uint,
+    longevity-badges: uint,
+    breeding-badges: uint,
+    health-badges: uint
+  }
+)
+
+(define-public (award-badge (token-id uint) (badge-type (string-ascii 30)))
+  (let (
+    (owner (unwrap! (nft-get-owner? livestock token-id) err-token-not-found))
+    (metadata (unwrap! (map-get? livestock-metadata token-id) err-token-not-found))
+    (existing-badge (map-get? livestock-badges {token-id: token-id, badge-type: badge-type}))
+    (current-counts (default-to {total-badges: u0, excellence-badges: u0, longevity-badges: u0, breeding-badges: u0, health-badges: u0}
+                                (map-get? badge-counts token-id)))
+  )
+    (asserts! (is-none existing-badge) err-badge-already-earned)
+    
+    (let (
+      (criteria-met 
+        (if (is-eq badge-type "health-champion")
+          (>= (get health-score metadata) u90)
+          (if (is-eq badge-type "weight-champion")
+            (>= (get weight metadata) u800)
+            (if (is-eq badge-type "veteran")
+              (>= (get age metadata) u60)
+              (if (is-eq badge-type "well-maintained")
+                (and (>= (get health-score metadata) u75) (< (- stacks-block-height (get vaccination-date metadata)) u500))
+                (if (is-eq badge-type "prolific-breeder")
+                  (match (get-breeding-history token-id)
+                    breeding-record (is-some (get sire-id breeding-record))
+                    false)
+                  false))))))
+      (criteria-value
+        (if (is-eq badge-type "health-champion") (get health-score metadata)
+          (if (is-eq badge-type "weight-champion") (get weight metadata)
+            (if (is-eq badge-type "veteran") (get age metadata)
+              (if (is-eq badge-type "well-maintained") (get health-score metadata)
+                u1)))))
+    )
+      (asserts! criteria-met err-criteria-not-met)
+      
+      (map-set livestock-badges {token-id: token-id, badge-type: badge-type} {
+        earned-at: stacks-block-height,
+        criteria-value: criteria-value,
+        awarded-by: tx-sender
+      })
+      
+      (map-set badge-counts token-id {
+        total-badges: (+ (get total-badges current-counts) u1),
+        excellence-badges: (+ (get excellence-badges current-counts) 
+          (if (or (is-eq badge-type "health-champion") (is-eq badge-type "weight-champion")) u1 u0)),
+        longevity-badges: (+ (get longevity-badges current-counts)
+          (if (is-eq badge-type "veteran") u1 u0)),
+        breeding-badges: (+ (get breeding-badges current-counts)
+          (if (is-eq badge-type "prolific-breeder") u1 u0)),
+        health-badges: (+ (get health-badges current-counts)
+          (if (is-eq badge-type "well-maintained") u1 u0))
+      })
+      (ok true)
+    )
+  )
+)
+
+(define-read-only (get-badge (token-id uint) (badge-type (string-ascii 30)))
+  (map-get? livestock-badges {token-id: token-id, badge-type: badge-type})
+)
+
+(define-read-only (get-badge-counts (token-id uint))
+  (map-get? badge-counts token-id)
+)
+
+(define-read-only (has-badge (token-id uint) (badge-type (string-ascii 30)))
+  (is-some (map-get? livestock-badges {token-id: token-id, badge-type: badge-type}))
+)
